@@ -17,6 +17,60 @@ _models: dict | None = None
 _models_lock = threading.Lock()
 
 
+BACKEND_HINT = (
+    "Marker 2, taranmış sayfaların OCR'ı için ayrı bir inference sunucusu başlatır. "
+    "Ampere veya üstü NVIDIA GPU varsa: Docker + nvidia-container-toolkit kurun. "
+    "Yoksa: llama.cpp (llama-server) kurun, ya da `pip install \"marker-pdf<2\"` ile "
+    "OCR'ı süreç içinde çalıştıran Marker 1'e dönün. "
+    "Dijital PDF'ler bu sunucu olmadan da çevrilir."
+)
+
+
+OOM_HINT = (
+    "GPU belleği yetmedi. Marker 1'in model seti 6GB VRAM'e sığmıyor; "
+    "`TORCH_DEVICE=cpu sahaf` ile CPU'da çalıştırın (yavaş ama çalışır), "
+    "ya da RECOGNITION_BATCH_SIZE gibi batch ayarlarını düşürün."
+)
+
+
+def _explain_failure(exc: Exception) -> str:
+    """Marker's failures say nothing about how to fix them — add the missing half."""
+    msg = str(exc)
+
+    if type(exc).__name__ == "SpawnError" or "llama-server binary not found" in msg:
+        return f"{msg}\n\n{BACKEND_HINT}"
+    if "CUDA out of memory" in msg or "OutOfMemoryError" in type(exc).__name__:
+        return f"{msg}\n\n{OOM_HINT}"
+    return msg
+
+
+def marker_major_version() -> int:
+    """Which Marker line is installed — 1.x OCRs in-process, 2.x uses a server."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return int(version("marker-pdf").split(".", 1)[0])
+    except (PackageNotFoundError, ValueError):
+        return 1
+
+
+def build_marker_config(pdf_type: PdfType, marker_major: int) -> dict:
+    """Translate Sahaf's PDF classification into Marker settings."""
+    config: dict = {"output_format": "markdown"}
+
+    if pdf_type in (PdfType.SCANNED, PdfType.MIXED):
+        # No usable text layer, so the pages have to be OCR'd. Marker 2's mode is
+        # left alone — it already picks balanced on GPU and fast on CPU.
+        config["force_ocr"] = True
+    elif marker_major >= 2:
+        # A clean digital document in fast mode never starts Marker 2's inference
+        # server, so it converts with nothing else installed. Marker 1 has no modes,
+        # and passing an unknown key to its ConfigParser would be pointless.
+        config["mode"] = "fast"
+
+    return config
+
+
 def _get_models() -> dict:
     """Load Marker models once (thread-safe singleton)."""
     global _models
@@ -66,11 +120,9 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
             log.info("[%s] Extracting page range %d-%d...", task.task_id, page_from, page_to)
             pdf_path = _extract_page_range(pdf_path, page_from, page_to)
 
-        force_ocr = task.pdf_type in (PdfType.SCANNED, PdfType.MIXED)
-
-        config: dict = {"output_format": "markdown"}
-        if force_ocr:
-            config["force_ocr"] = True
+        marker_major = marker_major_version()
+        config = build_marker_config(task.pdf_type, marker_major)
+        log.info("[%s] Marker %d config: %s", task.task_id, marker_major, config)
 
         config_parser = ConfigParser(config)
 
@@ -119,4 +171,4 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
     except Exception as e:
         log.error("[%s] Conversion failed: %s", task.task_id, e, exc_info=True)
         task.status = TaskStatus.FAILED
-        task.error = str(e)
+        task.error = _explain_failure(e)
