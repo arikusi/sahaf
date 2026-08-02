@@ -90,6 +90,10 @@ SMALL_GPU_SETTINGS = {
     "LAYOUT_BATCH_SIZE": "1",
     "TABLE_REC_BATCH_SIZE": "1",
     "OCR_ERROR_BATCH_SIZE": "1",
+    # Text detection runs on the whole page at once and a book-sized scan asks for
+    # ~880MB in a single allocation at the stock 1400px slice. Halving the slice
+    # splits that work instead of the card.
+    "DETECTOR_IMAGE_CHUNK_HEIGHT": "700",
 }
 
 
@@ -149,6 +153,52 @@ def _get_models() -> dict:
     return _models
 
 
+# Peak memory grows with the number of pages Marker holds at once. On a 6GB card
+# a five-page run fits and a ten-page one does not, so long documents are converted
+# in runs of this size and stitched back together.
+SMALL_GPU_PAGE_CHUNK = 5
+
+
+def plan_page_chunks(
+    page_from: int, page_to: int, total_pages: int, chunk_size: int | None
+) -> list[tuple[int, int]]:
+    """Split the requested span into runs Marker can hold at once.
+
+    Pages are 1-indexed and both ends are inclusive, matching the API. A zero
+    page_from or page_to means "from the start" and "to the end". A chunk_size of
+    None converts the whole span in one pass.
+    """
+    start = page_from if page_from > 0 else 1
+    end = page_to if page_to > 0 else total_pages
+    end = max(end, start)
+
+    if not chunk_size or end - start + 1 <= chunk_size:
+        return [(start, end)]
+
+    return [(s, min(s + chunk_size - 1, end)) for s in range(start, end + 1, chunk_size)]
+
+
+def _namespace_images(text: str, images: dict, prefix: str) -> tuple[str, dict]:
+    """Prefix image names so pages from different runs cannot collide.
+
+    Marker numbers images from zero within each run, so page 1 of every run would
+    otherwise write over the same _page_0_Picture_0.jpeg.
+    """
+    renamed = {}
+    for name, img in images.items():
+        new_name = f"{prefix}{name}"
+        text = text.replace(f"]({name})", f"]({new_name})")
+        renamed[new_name] = img
+    return text, renamed
+
+
+def _page_count(pdf_path: Path) -> int:
+    import fitz
+
+    with fitz.open(str(pdf_path)) as doc:
+        return doc.page_count
+
+
 def _extract_page_range(pdf_path: Path, page_from: int, page_to: int) -> Path:
     """Extract pages [page_from, page_to] (1-indexed inclusive) into a temp PDF."""
     import fitz
@@ -184,11 +234,6 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
         task.progress = 20
         log.info("[%s] Models ready, starting conversion...", task.task_id)
 
-        # Extract page range if specified
-        if page_from > 0:
-            log.info("[%s] Extracting page range %d-%d...", task.task_id, page_from, page_to)
-            pdf_path = _extract_page_range(pdf_path, page_from, page_to)
-
         marker_major = marker_major_version()
         config = build_marker_config(task.pdf_type, marker_major)
         log.info("[%s] Marker %d config: %s", task.task_id, marker_major, config)
@@ -202,22 +247,47 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
             renderer=config_parser.get_renderer(),
         )
 
+        vram_gb = _detect_vram_gb()
+        chunk_size = (
+            SMALL_GPU_PAGE_CHUNK if vram_gb is not None and vram_gb < SMALL_GPU_VRAM_GB else None
+        )
+        chunks = plan_page_chunks(page_from, page_to, _page_count(pdf_path), chunk_size)
+        if len(chunks) > 1:
+            log.info(
+                "[%s] Converting pages %d-%d in %d runs of up to %d pages",
+                task.task_id, chunks[0][0], chunks[-1][1], len(chunks), chunk_size,
+            )
+
         task.progress = 30
-        log.info("[%s] Marker converting PDF...", task.task_id)
-        rendered = converter(str(pdf_path))
-        task.progress = 80
-        log.info("[%s] Conversion done, writing outputs...", task.task_id)
-
-        text, _, images = text_from_rendered(rendered)
-
-        # Save images
         task_output_dir = OUTPUT_DIR / task.task_id / "images"
         task_output_dir.mkdir(parents=True, exist_ok=True)
 
+        parts: list[str] = []
         image_names: list[str] = []
-        for img_name, img in images.items():
-            img.save(str(task_output_dir / img_name))
-            image_names.append(img_name)
+
+        for index, (start, end) in enumerate(chunks):
+            source = pdf_path
+            if len(chunks) > 1 or page_from > 0:
+                source = _extract_page_range(pdf_path, start, end)
+
+            log.info("[%s] Marker converting pages %d-%d...", task.task_id, start, end)
+            text, _, images = text_from_rendered(converter(str(source)))
+
+            if len(chunks) > 1:
+                text, images = _namespace_images(text, images, f"p{start}_")
+
+            for img_name, img in images.items():
+                img.save(str(task_output_dir / img_name))
+                image_names.append(img_name)
+
+            parts.append(text)
+            if source != pdf_path:
+                source.unlink(missing_ok=True)
+
+            task.progress = 30 + int(50 * (index + 1) / len(chunks))
+
+        text = "\n\n".join(parts)
+        log.info("[%s] Conversion done, writing outputs...", task.task_id)
 
         # Rewrite image paths for web display
         markdown = rewrite_image_paths(text, task.task_id)
