@@ -5,7 +5,7 @@ All notable changes to Sahaf will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.3] - 2026-08-02
 
 ### Fixed
 
@@ -27,6 +27,16 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cache survives a prediction loop interrupted by an OOM, and the exception's
   traceback keeps the failed run's tensors alive for as long as the handler runs.
   Verified on a GTX 1660 Ti: a 27-page scanned book converts end to end.
+
+### Changed
+
+* A run length that has proved too big now stays reduced for the rest of the
+  document instead of being tried again at the next run. Going back up meant
+  hitting the same wall on every heavy page and throwing that run's work away each
+  time. On the same 27-page book and card the conversion went from 5 failed
+  attempts and 40 minutes to 2 and 32, with identical output. The step is a
+  rounded-up halving (5, 3, 2, 1) rather than a straight halving, to give up as
+  little batching as the card allows.
 
 ## [0.2.2] - 2026-08-02
 

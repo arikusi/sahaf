@@ -160,23 +160,56 @@ def _get_models() -> dict:
 SMALL_GPU_PAGE_CHUNK = 5
 
 
-def plan_page_chunks(
-    page_from: int, page_to: int, total_pages: int, chunk_size: int | None
-) -> list[tuple[int, int]]:
-    """Split the requested span into runs Marker can hold at once.
+def resolve_span(page_from: int, page_to: int, total_pages: int) -> tuple[int, int]:
+    """The pages to convert, 1-indexed and inclusive, matching the API.
 
-    Pages are 1-indexed and both ends are inclusive, matching the API. A zero
-    page_from or page_to means "from the start" and "to the end". A chunk_size of
-    None converts the whole span in one pass.
+    A zero page_from or page_to means "from the start" and "to the end".
     """
     start = page_from if page_from > 0 else 1
     end = page_to if page_to > 0 else total_pages
-    end = max(end, start)
+    return start, max(end, start)
 
-    if not chunk_size or end - start + 1 <= chunk_size:
-        return [(start, end)]
 
-    return [(s, min(s + chunk_size - 1, end)) for s in range(start, end + 1, chunk_size)]
+def convert_in_runs(
+    start_page: int,
+    end_page: int,
+    chunk_size: int | None,
+    run,
+    on_retry=None,
+) -> list[tuple[int, int, object]]:
+    """Walk a page span, shrinking the run length whenever the card says no.
+
+    `run(start, end)` converts one run and may raise; `on_retry()` is called before
+    each retry so the caller can free memory. Returns (start, end, result) per run.
+
+    A length that has proved too big is not tried again for the rest of the
+    document. Going back up would hit the same wall on the next heavy page and
+    throw away that run's work each time, which is what made a 27-page book take
+    far longer than the pages themselves warranted.
+    """
+    results: list[tuple[int, int, object]] = []
+    page = start_page
+    size = chunk_size or (end_page - start_page + 1)
+
+    while page <= end_page:
+        end = min(page + size - 1, end_page)
+        try:
+            results.append((page, end, run(page, end)))
+        except Exception as exc:
+            if size <= 1 or not _is_out_of_memory(exc):
+                raise
+            # The traceback holds every frame of the failed run, and those frames
+            # hold its GPU tensors. Without dropping them first the retry starts
+            # with exactly as little room as the attempt that just failed.
+            traceback.clear_frames(exc.__traceback__)
+            size = max(1, (size + 1) // 2)  # 5 -> 3 -> 2 -> 1, not straight to 2
+            if on_retry is not None:
+                on_retry(page, end, size)
+            continue
+
+        page = end + 1
+
+    return results
 
 
 def _namespace_images(text: str, images: dict, prefix: str) -> tuple[str, dict]:
@@ -283,59 +316,46 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
         chunk_size = (
             SMALL_GPU_PAGE_CHUNK if vram_gb is not None and vram_gb < SMALL_GPU_VRAM_GB else None
         )
-        chunks = plan_page_chunks(page_from, page_to, _page_count(pdf_path), chunk_size)
-        if len(chunks) > 1:
+        span_start, span_end = resolve_span(page_from, page_to, _page_count(pdf_path))
+        whole_document = page_from == 0 and page_to == 0 and chunk_size is None
+        if chunk_size:
             log.info(
-                "[%s] Converting pages %d-%d in %d runs of up to %d pages",
-                task.task_id, chunks[0][0], chunks[-1][1], len(chunks), chunk_size,
+                "[%s] Converting pages %d-%d in runs of up to %d pages",
+                task.task_id, span_start, span_end, chunk_size,
             )
 
         task.progress = 30
         task_output_dir = OUTPUT_DIR / task.task_id / "images"
         task_output_dir.mkdir(parents=True, exist_ok=True)
 
-        parts: list[str] = []
-        image_names: list[str] = []
+        total_pages_to_do = span_end - span_start + 1
 
-        def convert_span(start: int, end: int, whole_document: bool) -> tuple[str, dict]:
-            """Convert pages [start, end], halving the span if the card says no.
-
-            How much VRAM a page needs depends on what is on it, so a fixed run
-            length cannot be right for every book. Rather than fail a 27-page
-            document because two of its pages are heavy, back off and retry.
-            """
+        def run(start: int, end: int) -> tuple[str, dict]:
             source = pdf_path if whole_document else _extract_page_range(pdf_path, start, end)
             try:
                 log.info("[%s] Marker converting pages %d-%d...", task.task_id, start, end)
                 text, _, images = text_from_rendered(converter(str(source)))
+                task.progress = 30 + int(50 * (end - span_start + 1) / total_pages_to_do)
                 return text, images
-            except Exception as exc:
-                if start >= end or not _is_out_of_memory(exc):
-                    raise
-                # The traceback holds every frame of the failed run, and those frames
-                # hold its GPU tensors. Without dropping them first the retry starts
-                # with exactly as little room as the attempt that just failed.
-                traceback.clear_frames(exc.__traceback__)
-                mid = (start + end) // 2
-                log.warning(
-                    "[%s] Pages %d-%d ran out of memory, retrying as %d-%d and %d-%d",
-                    task.task_id, start, end, start, mid, mid + 1, end,
-                )
-                _release_gpu_cache(models)
-                left_text, left_images = convert_span(start, mid, whole_document=False)
-                _release_gpu_cache(models)
-                right_text, right_images = convert_span(mid + 1, end, whole_document=False)
-                return f"{left_text}\n\n{right_text}", {**left_images, **right_images}
             finally:
                 if not whole_document:
                     source.unlink(missing_ok=True)
+                    _release_gpu_cache(models)
 
-        single_pass = len(chunks) == 1 and page_from == 0 and page_to == 0
+        def on_retry(start: int, end: int, next_size: int) -> None:
+            log.warning(
+                "[%s] Pages %d-%d ran out of memory, dropping to %d-page runs",
+                task.task_id, start, end, next_size,
+            )
+            _release_gpu_cache(models)
 
-        for index, (start, end) in enumerate(chunks):
-            text, images = convert_span(start, end, whole_document=single_pass)
+        runs = convert_in_runs(span_start, span_end, chunk_size, run, on_retry)
 
-            if len(chunks) > 1:
+        parts: list[str] = []
+        image_names: list[str] = []
+        for start, _end, result in runs:
+            text, images = result
+            if len(runs) > 1:
                 text, images = _namespace_images(text, images, f"p{start}_")
 
             for img_name, img in images.items():
@@ -343,9 +363,6 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
                 image_names.append(img_name)
 
             parts.append(text)
-            task.progress = 30 + int(50 * (index + 1) / len(chunks))
-            if len(chunks) > 1:
-                _release_gpu_cache(models)
 
         text = "\n\n".join(parts)
         log.info("[%s] Conversion done, writing outputs...", task.task_id)

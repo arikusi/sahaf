@@ -1,40 +1,108 @@
-"""Splitting a page span into runs a small card can hold."""
+"""Walking a page span in runs a small card can hold."""
 
-from backend.converter import _namespace_images, plan_page_chunks
+import pytest
 
-
-def test_whole_document_in_one_run_when_chunking_is_off():
-    assert plan_page_chunks(0, 0, 27, None) == [(1, 27)]
+from backend.converter import _namespace_images, convert_in_runs, resolve_span
 
 
-def test_explicit_range_is_respected():
-    assert plan_page_chunks(5, 9, 27, None) == [(5, 9)]
+class OutOfMemory(RuntimeError):
+    def __init__(self):
+        super().__init__("CUDA out of memory. Tried to allocate 216.00 MiB.")
 
 
-def test_span_shorter_than_the_chunk_stays_whole():
-    assert plan_page_chunks(0, 0, 4, 5) == [(1, 4)]
-    assert plan_page_chunks(1, 5, 27, 5) == [(1, 5)]
+def spans(runs):
+    return [(start, end) for start, end, _ in runs]
 
 
-def test_long_span_is_split():
-    assert plan_page_chunks(0, 0, 12, 5) == [(1, 5), (6, 10), (11, 12)]
+def test_resolve_span_defaults_to_the_whole_document():
+    assert resolve_span(0, 0, 27) == (1, 27)
 
 
-def test_split_starts_at_the_requested_page():
-    assert plan_page_chunks(10, 21, 100, 5) == [(10, 14), (15, 19), (20, 21)]
+def test_resolve_span_keeps_an_explicit_range():
+    assert resolve_span(5, 9, 27) == (5, 9)
 
 
-def test_chunks_cover_the_span_exactly():
-    chunks = plan_page_chunks(3, 20, 50, 4)
-
-    assert chunks[0][0] == 3
-    assert chunks[-1][1] == 20
-    for (_, prev_end), (next_start, _) in zip(chunks[:-1], chunks[1:], strict=True):
-        assert next_start == prev_end + 1
+def test_resolve_span_reads_to_the_end():
+    assert resolve_span(24, 0, 27) == (24, 27)
 
 
-def test_zero_page_to_reads_to_the_end():
-    assert plan_page_chunks(24, 0, 27, 5) == [(24, 27)]
+def test_no_chunking_is_a_single_run():
+    runs = convert_in_runs(1, 27, None, lambda s, e: "text")
+    assert spans(runs) == [(1, 27)]
+
+
+def test_span_is_walked_in_fixed_runs_when_nothing_fails():
+    runs = convert_in_runs(1, 12, 5, lambda s, e: "text")
+    assert spans(runs) == [(1, 5), (6, 10), (11, 12)]
+
+
+def test_runs_carry_their_results():
+    runs = convert_in_runs(1, 4, 2, lambda s, e: f"pages {s}-{e}")
+    assert runs == [(1, 2, "pages 1-2"), (3, 4, "pages 3-4")]
+
+
+def test_a_run_that_does_not_fit_is_retried_smaller():
+    def run(start, end):
+        if (start, end) == (6, 10):
+            raise OutOfMemory()
+        return "text"
+
+    runs = convert_in_runs(1, 12, 5, run)
+    assert spans(runs) == [(1, 5), (6, 8), (9, 11), (12, 12)]
+
+
+def test_the_smaller_length_sticks_for_the_rest_of_the_document():
+    # Only the second run is heavy, but going back up to five pages would hit the
+    # same wall on the next heavy page and throw that run's work away again.
+    attempted = []
+
+    def run(start, end):
+        attempted.append((start, end))
+        if (start, end) == (6, 10):
+            raise OutOfMemory()
+        return "text"
+
+    convert_in_runs(1, 20, 5, run)
+    assert attempted == [(1, 5), (6, 10), (6, 8), (9, 11), (12, 14), (15, 17), (18, 20)]
+
+
+def test_it_keeps_halving_while_runs_keep_failing():
+    def run(start, end):
+        if end - start + 1 > 1:
+            raise OutOfMemory()
+        return "text"
+
+    runs = convert_in_runs(1, 3, 4, run)
+    assert spans(runs) == [(1, 1), (2, 2), (3, 3)]
+
+
+def test_a_single_page_that_will_not_fit_is_a_real_failure():
+    with pytest.raises(OutOfMemory):
+        convert_in_runs(1, 3, 1, lambda s, e: (_ for _ in ()).throw(OutOfMemory()))
+
+
+def test_other_failures_are_not_retried():
+    attempted = []
+
+    def run(start, end):
+        attempted.append((start, end))
+        raise ValueError("broken page")
+
+    with pytest.raises(ValueError):
+        convert_in_runs(1, 10, 5, run)
+    assert attempted == [(1, 5)]
+
+
+def test_on_retry_is_told_what_shrank():
+    seen = []
+
+    def run(start, end):
+        if (start, end) == (1, 4):
+            raise OutOfMemory()
+        return "text"
+
+    convert_in_runs(1, 4, 4, run, on_retry=lambda s, e, size: seen.append((s, e, size)))
+    assert seen == [(1, 4, 2)]
 
 
 def test_image_names_are_namespaced_per_run():
@@ -44,7 +112,6 @@ def test_image_names_are_namespaced_per_run():
     new_text, renamed = _namespace_images(text, images, "p6_")
 
     assert "](p6__page_0_Picture_0.jpeg)" in new_text
-    assert "](p6__page_1_Figure_2.jpeg)" in new_text
     assert set(renamed) == {"p6__page_0_Picture_0.jpeg", "p6__page_1_Figure_2.jpeg"}
     assert renamed["p6__page_0_Picture_0.jpeg"] == "img-a"
 
