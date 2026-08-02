@@ -38,8 +38,8 @@
             <div class="drop-icon">
               <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
             </div>
-            <p class="drop-text" data-i18n="dropText">Dosyayi surukle birak</p>
-            <p class="drop-sub" data-i18n="dropSub">veya tiklayarak sec</p>
+            <p class="drop-text" data-i18n="dropText">Dosyayı sürükle bırak</p>
+            <p class="drop-sub" data-i18n="dropSub">veya tıklayarak seç</p>
             <span class="drop-badge">PDF, EPUB</span>
             <input type="file" id="fileInput" accept=".pdf,.epub" hidden>
           </div>
@@ -72,18 +72,18 @@
       <section class="section hidden" id="convertSection">
         <button class="btn btn-primary" id="convertBtn">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          <span data-i18n="convertBtn">Markdown'a Donustur</span>
+          <span data-i18n="convertBtn">Markdown'a Dönüştür</span>
         </button>
       </section>
 
       <!-- Progress -->
       <section class="section hidden" id="progressSection">
         <div class="card">
-          <h2 class="card-title" data-i18n="progressTitle">Ilerleme</h2>
+          <h2 class="card-title" data-i18n="progressTitle">İlerleme</h2>
           <div class="progress-bar">
             <div class="progress-fill" id="progressFill"></div>
           </div>
-          <p class="progress-text" id="progressText">Hazirlaniyor...</p>
+          <p class="progress-text" id="progressText">Hazırlanıyor...</p>
         </div>
       </section>
 
@@ -91,7 +91,7 @@
       <section class="section hidden" id="resultSection">
         <div class="card result-card">
           <div class="result-tabs">
-            <button class="tab active" data-tab="preview" id="tabPreview" data-i18n="tabPreview">Onizleme</button>
+            <button class="tab active" data-tab="preview" id="tabPreview" data-i18n="tabPreview">Önizleme</button>
             <button class="tab" data-tab="raw" id="tabRaw" data-i18n="tabRaw">Ham Metin</button>
           </div>
           <div class="result-content">
@@ -108,10 +108,10 @@
       <!-- Split & Download -->
       <section class="section hidden" id="downloadSection">
         <div class="card">
-          <h2 class="card-title" data-i18n="splitTitle">Parcala & Indir</h2>
+          <h2 class="card-title" data-i18n="splitTitle">Parçala & İndir</h2>
           <div class="split-controls">
             <div class="split-input-group">
-              <label for="partsInput" class="split-label" data-i18n="splitLabel">Kac parcaya bolunecek?</label>
+              <label for="partsInput" class="split-label" data-i18n="splitLabel">Kaç parçaya bölünecek?</label>
               <div class="split-input-row">
                 <input type="number" id="partsInput" class="split-input" min="1" max="100" value="1">
                 <span class="split-hint" id="splitHint" data-i18n="splitSingle">1 = tek dosya</span>
@@ -124,11 +124,11 @@
           <div class="download-buttons">
             <a class="btn btn-ghost" id="downloadMd" download>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span data-i18n="downloadMd">.md Indir</span>
+              <span data-i18n="downloadMd">.md İndir</span>
             </a>
             <a class="btn btn-primary" id="downloadZip" download>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span data-i18n="downloadZip">ZIP Indir</span>
+              <span data-i18n="downloadZip">ZIP İndir</span>
             </a>
           </div>
         </div>

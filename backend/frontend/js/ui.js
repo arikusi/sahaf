@@ -12,7 +12,7 @@ const UI = {
 
     const detail = document.getElementById("filePages");
     if (chapterCount > 0) {
-      detail.textContent = `${chapterCount} ${t("chapters") || "bolum"}`;
+      detail.textContent = `${chapterCount} ${t("chapters") || "bölüm"}`;
     } else if (pages > 0) {
       detail.textContent = `${pages} ${t("pages")}`;
     } else {
