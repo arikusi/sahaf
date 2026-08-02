@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from pathlib import Path
 
@@ -11,6 +12,11 @@ from backend.models import PdfType, TaskState, TaskStatus
 from backend.utils import rewrite_image_paths, rewrite_image_paths_for_zip
 
 log = logging.getLogger(__name__)
+
+# Set before anything pulls in torch. The CUDA caching allocator reads this once,
+# when it initialises, and expandable segments are what stop a small card from
+# fragmenting its way into an out-of-memory error partway through a page.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 # Singleton model storage
 _models: dict | None = None
@@ -71,12 +77,71 @@ def build_marker_config(pdf_type: PdfType, marker_major: int) -> dict:
     return config
 
 
+# Marker sizes its work for a large card: on CUDA the recognition model encodes
+# images in 32768-token chunks and keeps a KV cache scaled by batch size. A 6GB
+# card runs out of memory partway through the first page — the weights alone take
+# 3.25GB, leaving too little for that. These are the largest values that carried a
+# scanned book through on a GTX 1660 Ti; without them the conversion never starts.
+SMALL_GPU_VRAM_GB = 8
+SMALL_GPU_SETTINGS = {
+    "FOUNDATION_CHUNK_SIZE": "2048",
+    "RECOGNITION_BATCH_SIZE": "1",
+    "DETECTOR_BATCH_SIZE": "1",
+    "LAYOUT_BATCH_SIZE": "1",
+    "TABLE_REC_BATCH_SIZE": "1",
+    "OCR_ERROR_BATCH_SIZE": "1",
+}
+
+
+def tune_for_small_gpu(env: dict, vram_gb: float | None) -> dict:
+    """Fill in memory settings for cards Marker's defaults do not fit on.
+
+    Anything the caller already set is left alone — an explicit value is a
+    deliberate one. Returns the keys that were added.
+    """
+    if vram_gb is None or vram_gb >= SMALL_GPU_VRAM_GB:
+        return {}
+
+    applied = {k: v for k, v in SMALL_GPU_SETTINGS.items() if k not in env}
+    env.update(applied)
+    return applied
+
+
+def _detect_vram_gb() -> float | None:
+    """Total VRAM of the card Marker will use, or None when there is no CUDA GPU."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        return torch.cuda.get_device_properties(0).total_memory / 1024**3
+    except Exception:  # torch missing or the driver is unhappy — treat as no GPU
+        return None
+
+
+def apply_gpu_tuning() -> None:
+    """Set the memory environment before anything imports surya.
+
+    surya reads these into a settings object at import time, so calling this
+    afterwards would have no effect at all.
+    """
+    vram_gb = _detect_vram_gb()
+    applied = tune_for_small_gpu(os.environ, vram_gb)
+    if applied:
+        log.info(
+            "GPU has %.1fGB VRAM — using conservative memory settings: %s",
+            vram_gb,
+            ", ".join(f"{k}={v}" for k, v in applied.items()),
+        )
+
+
 def _get_models() -> dict:
     """Load Marker models once (thread-safe singleton)."""
     global _models
     if _models is None:
         with _models_lock:
             if _models is None:
+                apply_gpu_tuning()
                 log.info("Loading Marker models (first run requires download)...")
                 from marker.models import create_model_dict
                 _models = create_model_dict()
@@ -105,6 +170,10 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
     try:
         task.status = TaskStatus.CONVERTING
         task.progress = 5
+
+        # Has to run before the marker imports below: they pull in surya, which
+        # freezes its settings from the environment as it is imported.
+        apply_gpu_tuning()
 
         from marker.config.parser import ConfigParser
         from marker.converters.pdf import PdfConverter
