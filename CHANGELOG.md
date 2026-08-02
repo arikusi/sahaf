@@ -5,6 +5,19 @@ All notable changes to Sahaf will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+* Scanned PDFs failed on GPUs smaller than roughly 8GB. Marker's CUDA defaults
+  encode images in 32768-token chunks and size the KV cache by batch, which
+  overruns a 6GB card partway through the first page even though the weights take
+  only 3.25GB. Sahaf now measures VRAM and fills in settings that fit, leaving any
+  value you set yourself alone. Measured on a GTX 1660 Ti: a 6-page scanned PDF
+  that used to die at 30% converts in 271 seconds with nothing configured.
+* `PYTORCH_CUDA_ALLOC_CONF` is set as `converter.py` is imported. torch reads it
+  once while initialising CUDA, so setting it at conversion time did nothing.
+
 ## [0.2.2] - 2026-08-02
 
 ### Fixed

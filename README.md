@@ -128,7 +128,7 @@ SAHAF_DATA_DIR=./sahaf-data sahaf
 - Python 3.10 – 3.13 (Marker's dependency stack pins `pillow<11`, which has no 3.14 wheels)
 - 4-6GB RAM (when Marker models are loaded)
 - **GPU strongly recommended for scanned PDFs** — those go through the OCR model; CPU inference is slow on book-length documents
-- **More than 6GB VRAM for Marker 1 on GPU** — its model set fills a 6GB card before inference starts and dies with a CUDA OOM. On a smaller card run `TORCH_DEVICE=cpu sahaf`
+- **4GB+ VRAM** — below 8GB, Sahaf automatically switches Marker to memory settings that fit, so a 6GB card converts scanned books without any configuration. Set `FOUNDATION_CHUNK_SIZE` or the `*_BATCH_SIZE` variables yourself to override
 - Under Marker 2, digital PDFs run without the OCR server at all
 - EPUB conversion is lightweight — no GPU needed, runs instantly
 
