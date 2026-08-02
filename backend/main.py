@@ -7,13 +7,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from backend import __version__
 from backend.api import router as api_router
 from backend.config import FRONTEND_DIR
 
 app = FastAPI(
     title="Sahaf",
     description="PDF to Markdown converter with OCR support.",
-    version="0.2.1",
+    version=__version__,
 )
 
 app.include_router(api_router)

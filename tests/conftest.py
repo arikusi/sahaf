@@ -1,6 +1,13 @@
 """Shared test fixtures."""
 
-import pytest
+import os
+import tempfile
+
+# Point the app at a throwaway data directory before backend.config is imported,
+# so a test run never touches the real uploads/outputs.
+os.environ.setdefault("SAHAF_DATA_DIR", tempfile.mkdtemp(prefix="sahaf-tests-"))
+
+import pytest  # noqa: E402
 
 
 @pytest.fixture
