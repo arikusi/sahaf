@@ -1,6 +1,6 @@
 # Sahaf — Complete Documentation
 
-Local PDF & EPUB to Markdown converter with automatic digital/scanned detection, OCR support, smart splitting, and page-range selection. Converts books to clean, self-contained Markdown files with embedded images using Marker (95.67% accuracy) and Surya OCR (90+ languages). No cloud APIs — runs entirely on your hardware.
+Local PDF & EPUB to Markdown converter with automatic digital/scanned detection, OCR support, smart splitting, and page-range selection. Converts books to clean, self-contained Markdown files with embedded images using Marker and Surya OCR (90+ languages). No cloud APIs — runs entirely on your hardware.
 
 ## Install
 
@@ -10,7 +10,7 @@ cd sahaf
 pip install -e .
 ```
 
-Marker models (~2-3GB) are downloaded automatically on first conversion. Requires Python 3.10+, 4-6GB RAM.
+Marker models (~2-3GB) are downloaded automatically on first conversion. Requires Python 3.10-3.13 (marker-pdf pins `pillow<11`, which has no 3.14 wheels), 4-6GB RAM.
 
 ## Run
 
@@ -35,17 +35,26 @@ sahaf/
 │   ├── splitter.py          # Smart markdown splitting
 │   ├── utils.py             # Shared image path rewriting
 │   ├── models.py            # Dataclass schemas
-│   └── config.py            # Constants and paths
-├── frontend/
-│   ├── index.html           # Single-page app (bilingual TR/EN)
-│   ├── css/style.css        # Lavender dark/light theme
-│   └── js/
-│       ├── lang.js          # i18n strings (TR/EN)
-│       ├── app.js           # State machine + events
-│       ├── api.js           # Fetch wrappers
-│       └── ui.js            # DOM helpers
-├── uploads/                 # Runtime: uploaded files
-└── outputs/                 # Runtime: conversion results
+│   ├── config.py            # Constants and paths
+│   └── frontend/            # Web UI, shipped as package data
+│       ├── index.html       # Single-page app (bilingual TR/EN)
+│       ├── css/style.css    # Lavender dark/light theme
+│       └── js/
+│           ├── lang.js      # i18n strings (TR/EN)
+│           ├── app.js       # State machine + events
+│           ├── api.js       # Fetch wrappers
+│           └── ui.js        # DOM helpers
+└── tests/                   # Unit + API tests
+```
+
+## Runtime data
+
+Uploads and conversion output go to `$XDG_DATA_HOME/sahaf` (`~/.local/share/sahaf`
+by default), never into the installed package. Set `SAHAF_DATA_DIR` to put them
+somewhere else:
+
+```bash
+SAHAF_DATA_DIR=./sahaf-data sahaf
 ```
 
 ## Flow
@@ -139,8 +148,20 @@ Uses Marker library:
 - `PdfConverter` — main conversion class
 - `text_from_rendered()` — extracts markdown text and images
 - Models loaded once (singleton pattern with threading.Lock)
-- For scanned PDFs: `force_ocr=True`
+- For scanned/mixed PDFs: `force_ocr=True`, mode left to Marker's device default
+- For digital PDFs on Marker 2: `mode="fast"` — never starts the OCR inference server
 - Page range: PyMuPDF extracts subset into temp PDF before Marker sees it
+
+Both Marker lines are supported. `marker_major_version()` reads the installed version
+and `build_marker_config()` adapts: Marker 1 has no conversion modes and OCRs
+in-process with torch, so it works on pre-Ampere GPUs. Marker 2 serves its OCR model
+from a local inference server, spawned on first use — vLLM in Docker (needs the NVIDIA
+Container Toolkit and compute capability 8.0+ for bfloat16), llama.cpp otherwise. Only
+scanned pages reach it. If the spawn fails, `_explain_failure()` appends install
+instructions to the error shown in the UI.
+
+Install `pip install sahaf "marker-pdf<2"` for the in-process path, plain
+`pip install sahaf` for the newest Marker.
 
 ## Image Embedding
 
@@ -162,8 +183,8 @@ All download endpoints embed images as base64 data URIs directly in the markdown
 
 - FastAPI + Uvicorn (ASGI web server)
 - PyMuPDF (PDF analysis, classification, page extraction)
-- Marker / marker-pdf (PDF→Markdown, 95.67% accuracy)
-- Surya (OCR engine, 90+ languages, embedded in Marker)
+- marker-pdf (PDF→Markdown) — Marker 1.x or 2.x, both supported
+- Surya (OCR engine, 90+ languages) — in-process on Marker 1, served out of process on Marker 2
 - ebooklib (EPUB parsing)
 - markdownify (HTML→Markdown)
 - Vanilla HTML + CSS + JS (no framework)

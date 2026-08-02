@@ -5,6 +5,46 @@ All notable changes to Sahaf will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-08-02
+
+### Fixed
+
+* Installed package was unusable — the wheel shipped no `frontend/` directory, so
+  `sahaf` died at startup with `RuntimeError: Directory ... does not exist`. The UI
+  now lives in `backend/frontend/` and ships as package data.
+* Uploads and conversion output no longer get written into `site-packages`. They go
+  to `$XDG_DATA_HOME/sahaf` (`~/.local/share/sahaf`), overridable with `SAHAF_DATA_DIR`.
+* Upload filenames are stripped of directory components. A crafted request could
+  previously write a `.pdf`/`.epub` outside its task directory.
+* Oversized uploads are cut off while streaming to disk instead of being read into
+  memory in full before the 200MB limit was checked.
+* `/api/images/{task_id}/{name}` now refuses paths resolving outside the images directory.
+* Turkish UI strings had lost their diacritics ("Dosyayi surukle birak").
+
+### Added
+
+* CI job that builds the wheel, installs it clean, and boots the app — the packaging
+  break above would have been caught before release.
+* API tests covering upload sanitation, size limits, and static asset serving.
+
+### Changed
+
+* Both Marker lines are supported. The `marker-pdf` pin widened to `>=1.10.0,<3.0.0`
+  and `converter.py` configures whichever is installed. Marker 1.x OCRs in-process
+  with torch and runs on pre-Ampere GPUs; Marker 2.x is faster and more accurate but
+  serves its OCR model from a separate process. `pip install sahaf "marker-pdf<2"`
+  picks the first, plain `pip install sahaf` takes the newest.
+* Under Marker 2, Sahaf's digital/scanned classification now picks the conversion
+  mode: digital PDFs run in `fast` mode, which never starts the OCR inference server.
+  Scanned and mixed PDFs keep `force_ocr` and leave the mode to Marker's device default.
+* When Marker 2's OCR server fails to start, the error now says what to install
+  instead of surfacing a bare Docker message. A CUDA OOM likewise points at
+  `TORCH_DEVICE=cpu`, since Marker 1's model set does not fit on a 6GB card.
+* `requires-python` now caps at `<3.14`. marker-pdf pins `pillow<11`, and Pillow 10.4
+  (the last 10.x) ships no cp314 wheels, so 3.14 fails while building Pillow from
+  source. Python 3.13 is fine and is now tested in CI.
+* App version is read from package metadata instead of being hardcoded in `main.py`.
+
 ## [0.2.1] - 2026-04-10
 
 ### Added

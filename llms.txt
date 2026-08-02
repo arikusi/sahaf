@@ -1,6 +1,6 @@
 # Sahaf
 
-> Local PDF & EPUB to Markdown converter with OCR, smart splitting, and page-range selection. Uses Marker (95.67% accuracy) and Surya OCR (90+ languages). No cloud APIs.
+> Local PDF & EPUB to Markdown converter with OCR, smart splitting, and page-range selection. Uses Marker (1.x or 2.x) and Surya OCR (90+ languages). No cloud APIs.
 
 ## Docs
 
@@ -17,7 +17,7 @@
 - `backend/splitter.py`: Smart markdown splitting at heading/paragraph boundaries
 - `backend/utils.py`: Shared image path rewriting utilities
 - `backend/models.py`: Data models (TaskState, PdfType, TaskStatus)
-- `backend/config.py`: Configuration constants and paths
-- `frontend/index.html`: Single-page web UI (bilingual TR/EN)
-- `frontend/js/lang.js`: i18n strings
+- `backend/config.py`: Configuration constants and paths (data dir via `SAHAF_DATA_DIR`)
+- `backend/frontend/index.html`: Single-page web UI (bilingual TR/EN), shipped inside the package
+- `backend/frontend/js/lang.js`: i18n strings
 - `tests/`: Unit test suite (splitter, models, classifier, utils)
