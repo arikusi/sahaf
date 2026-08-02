@@ -21,11 +21,73 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install pytest pytest-cov pymupdf
+
+      # marker-pdf drags in torch and the whole model stack. The unit tests never
+      # reach it (converter.py imports marker lazily inside the conversion call),
+      # so CI installs everything except that and stays fast.
+      - name: Install runtime deps without marker
+        run: |
+          pip install fastapi "uvicorn[standard]" python-multipart pymupdf \
+                      ebooklib markdownify pytest pytest-cov httpx
+
       - run: pytest tests/ --cov=backend --cov-report=term-missing -v
+
+  package:
+    # 0.2.1 shipped to PyPI without the frontend directory, so the installed CLI
+    # crashed on startup. This job builds the real wheel, installs it somewhere
+    # the repo checkout cannot shadow it, and boots the app like a user would.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install build
+      - run: python -m build --wheel
+
+      - name: Install the wheel into a clean environment
+        # --no-deps keeps torch out of CI. What this job proves is that the built
+        # artifact is complete and boots, not that the dependency tree resolves.
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install --no-deps dist/*.whl
+          /tmp/venv/bin/pip install fastapi "uvicorn[standard]" python-multipart \
+                                    pymupdf ebooklib markdownify httpx
+
+      - name: Boot the installed app and fetch the UI
+        working-directory: /tmp   # outside the checkout, so ./backend cannot shadow the install
+        run: |
+          /tmp/venv/bin/python - <<'PY'
+          import pathlib
+          from importlib.metadata import entry_points
+
+          import backend
+          from backend.config import FRONTEND_DIR, OUTPUT_DIR, UPLOAD_DIR
+          from backend.main import app
+          from fastapi.testclient import TestClient
+
+          site_packages = pathlib.Path(backend.__file__).resolve().parent.parent
+
+          assert (FRONTEND_DIR / "index.html").is_file(), f"frontend missing: {FRONTEND_DIR}"
+          for data_dir in (UPLOAD_DIR, OUTPUT_DIR):
+              assert site_packages not in data_dir.parents, f"{data_dir} writes into site-packages"
+
+          client = TestClient(app)
+          index = client.get("/")
+          assert index.status_code == 200, index.status_code
+          assert "sahaf" in index.text.lower()
+          assert client.get("/js/lang.js").status_code == 200
+          assert client.get("/css/style.css").status_code == 200
+
+          # The console script is the documented entry point — make sure it resolves.
+          entry_points(group="console_scripts")["sahaf"].load()
+
+          print("package smoke OK")
+          PY
