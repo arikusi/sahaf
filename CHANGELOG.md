@@ -17,6 +17,16 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that used to die at 30% converts in 271 seconds with nothing configured.
 * `PYTORCH_CUDA_ALLOC_CONF` is set as `converter.py` is imported. torch reads it
   once while initialising CUDA, so setting it at conversion time did nothing.
+* Long documents no longer fail on small cards. Peak memory grows with the number
+  of pages Marker holds at once, so below 8GB of VRAM the span is converted in runs
+  of five pages and stitched back together, with each run's images prefixed by its
+  starting page so they cannot overwrite each other.
+* A run that still overruns the card is retried as two halves, down to single pages.
+  How much VRAM a page needs depends on what is on it: in the book used for testing,
+  pages 1-5 fit and 6-10 did not. This needed two leaks closed first — surya's KV
+  cache survives a prediction loop interrupted by an OOM, and the exception's
+  traceback keeps the failed run's tensors alive for as long as the handler runs.
+  Verified on a GTX 1660 Ti: a 27-page scanned book converts end to end.
 
 ## [0.2.2] - 2026-08-02
 
