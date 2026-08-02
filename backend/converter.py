@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import traceback
 from pathlib import Path
 
 from backend.config import OUTPUT_DIR
@@ -192,6 +193,37 @@ def _namespace_images(text: str, images: dict, prefix: str) -> tuple[str, dict]:
     return text, renamed
 
 
+def _is_out_of_memory(exc: Exception) -> bool:
+    """Whether this failure is the card running out of room, not a broken PDF."""
+    return "out of memory" in str(exc).lower() or "OutOfMemoryError" in type(exc).__name__
+
+
+def _release_gpu_cache(models: dict | None = None) -> None:
+    """Hand memory back to the driver between runs.
+
+    Two things need releasing. surya drops its KV cache at the end of a successful
+    prediction loop, so a run that died partway through leaves one behind holding
+    VRAM for the rest of the process — that is what turned a single failure into
+    every later run failing. And torch keeps freed blocks cached for reuse, which
+    the next run cannot use because it asks for different shapes.
+    """
+    try:
+        import gc
+
+        import torch
+
+        for predictor in (models or {}).values():
+            foundation = getattr(predictor, "foundation_predictor", None)
+            if getattr(foundation, "kv_cache", None) is not None:
+                foundation.kv_cache = None
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # nothing here is worth failing a conversion over
+        pass
+
+
 def _page_count(pdf_path: Path) -> int:
     import fitz
 
@@ -265,13 +297,43 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
         parts: list[str] = []
         image_names: list[str] = []
 
-        for index, (start, end) in enumerate(chunks):
-            source = pdf_path
-            if len(chunks) > 1 or page_from > 0:
-                source = _extract_page_range(pdf_path, start, end)
+        def convert_span(start: int, end: int, whole_document: bool) -> tuple[str, dict]:
+            """Convert pages [start, end], halving the span if the card says no.
 
-            log.info("[%s] Marker converting pages %d-%d...", task.task_id, start, end)
-            text, _, images = text_from_rendered(converter(str(source)))
+            How much VRAM a page needs depends on what is on it, so a fixed run
+            length cannot be right for every book. Rather than fail a 27-page
+            document because two of its pages are heavy, back off and retry.
+            """
+            source = pdf_path if whole_document else _extract_page_range(pdf_path, start, end)
+            try:
+                log.info("[%s] Marker converting pages %d-%d...", task.task_id, start, end)
+                text, _, images = text_from_rendered(converter(str(source)))
+                return text, images
+            except Exception as exc:
+                if start >= end or not _is_out_of_memory(exc):
+                    raise
+                # The traceback holds every frame of the failed run, and those frames
+                # hold its GPU tensors. Without dropping them first the retry starts
+                # with exactly as little room as the attempt that just failed.
+                traceback.clear_frames(exc.__traceback__)
+                mid = (start + end) // 2
+                log.warning(
+                    "[%s] Pages %d-%d ran out of memory, retrying as %d-%d and %d-%d",
+                    task.task_id, start, end, start, mid, mid + 1, end,
+                )
+                _release_gpu_cache(models)
+                left_text, left_images = convert_span(start, mid, whole_document=False)
+                _release_gpu_cache(models)
+                right_text, right_images = convert_span(mid + 1, end, whole_document=False)
+                return f"{left_text}\n\n{right_text}", {**left_images, **right_images}
+            finally:
+                if not whole_document:
+                    source.unlink(missing_ok=True)
+
+        single_pass = len(chunks) == 1 and page_from == 0 and page_to == 0
+
+        for index, (start, end) in enumerate(chunks):
+            text, images = convert_span(start, end, whole_document=single_pass)
 
             if len(chunks) > 1:
                 text, images = _namespace_images(text, images, f"p{start}_")
@@ -281,10 +343,9 @@ def convert_pdf(task: TaskState, pdf_path: Path, page_from: int = 0, page_to: in
                 image_names.append(img_name)
 
             parts.append(text)
-            if source != pdf_path:
-                source.unlink(missing_ok=True)
-
             task.progress = 30 + int(50 * (index + 1) / len(chunks))
+            if len(chunks) > 1:
+                _release_gpu_cache(models)
 
         text = "\n\n".join(parts)
         log.info("[%s] Conversion done, writing outputs...", task.task_id)
