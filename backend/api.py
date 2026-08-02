@@ -5,11 +5,12 @@ from __future__ import annotations
 import base64
 import io
 import re
+import shutil
 import threading
 import urllib.parse
 import uuid
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import ebooklib
 from ebooklib import epub as _epub
@@ -17,7 +18,13 @@ from fastapi import APIRouter, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
 from backend.classifier import classify_pdf
-from backend.config import ALLOWED_EXTENSIONS, MAX_FILE_SIZE_MB, OUTPUT_DIR, UPLOAD_DIR
+from backend.config import (
+    ALLOWED_EXTENSIONS,
+    MAX_FILE_SIZE_MB,
+    OUTPUT_DIR,
+    UPLOAD_CHUNK_SIZE,
+    UPLOAD_DIR,
+)
 from backend.converter import convert_pdf
 from backend.epub_converter import convert_epub
 from backend.models import PdfType, TaskState, TaskStatus
@@ -34,6 +41,18 @@ def _safe_filename(name: str) -> str:
     except UnicodeEncodeError:
         return name.encode("ascii", errors="replace").decode("ascii")
 
+
+def _sanitize_upload_name(name: str) -> str:
+    """Reduce a client-supplied filename to a bare name with no directory part.
+
+    Browsers send the plain name, but nothing stops a hand-rolled request from
+    sending "../../foo.pdf" and escaping the task directory.
+    """
+    bare = PurePosixPath(name.replace("\\", "/")).name
+    if bare in ("", ".", ".."):
+        raise HTTPException(400, "Geçersiz dosya adı.")
+    return bare
+
 # In-memory task store
 tasks: dict[str, TaskState] = {}
 
@@ -44,27 +63,34 @@ async def upload_pdf(file: UploadFile):
     if not file.filename:
         raise HTTPException(400, "Dosya adı bulunamadı.")
 
-    ext = Path(file.filename).suffix.lower()
+    filename = _sanitize_upload_name(file.filename)
+    ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, f"Sadece PDF ve EPUB dosyaları kabul edilir. Gönderilen: {ext}")
-
-    content = await file.read()
-    size_mb = len(content) / (1024 * 1024)
-    if size_mb > MAX_FILE_SIZE_MB:
-        msg = f"Dosya çok büyük ({size_mb:.1f}MB). Maksimum: {MAX_FILE_SIZE_MB}MB"
-        raise HTTPException(400, msg)
 
     task_id = uuid.uuid4().hex[:12]
     task_dir = UPLOAD_DIR / task_id
     task_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = task_dir / filename
 
-    pdf_path = task_dir / file.filename
-    pdf_path.write_bytes(content)
+    # Stream to disk so an oversized upload is cut off instead of buffered whole
+    max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+    written = 0
+    try:
+        with pdf_path.open("wb") as out:
+            while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(400, f"Dosya çok büyük. Maksimum: {MAX_FILE_SIZE_MB}MB")
+                out.write(chunk)
+    except HTTPException:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise
 
-    task = TaskState(task_id=task_id, filename=file.filename)
+    task = TaskState(task_id=task_id, filename=filename)
     tasks[task_id] = task
 
-    return {"task_id": task_id, "filename": file.filename}
+    return {"task_id": task_id, "filename": filename}
 
 
 def _get_task(task_id: str) -> TaskState:
@@ -337,8 +363,11 @@ async def download_zip(
 @router.get("/images/{task_id}/{name}")
 async def serve_image(task_id: str, name: str):
     """Serve an extracted image."""
-    img_path = OUTPUT_DIR / task_id / "images" / name
-    if not img_path.exists():
+    images_dir = (OUTPUT_DIR / task_id / "images").resolve()
+    img_path = (images_dir / name).resolve()
+
+    # Keep a crafted task_id or name from reaching outside the images directory
+    if not img_path.is_relative_to(images_dir) or not img_path.is_file():
         raise HTTPException(404, "Görsel bulunamadı.")
 
     # Determine media type from extension
