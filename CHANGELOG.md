@@ -5,6 +5,24 @@ All notable changes to Sahaf will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+* A light engine for machines without a CUDA card. It reads the text layer of
+  digital pages with PyMuPDF and sends scanned pages through Tesseract one at a
+  time, so there is no torch, no model download and memory stays flat. Every page
+  starts with a `<!-- page N -->` marker (`· ocr` when it was OCR'd) so text can be
+  traced back to its PDF page. Headings, tables and figures come out as plain
+  paragraphs. Measured on an i5-5200U with 8GB RAM and no usable GPU: a scanned
+  Turkish textbook converts at about 3 seconds a page at 300 DPI.
+* `SAHAF_ENGINE` picks the engine: `auto` (default) uses Marker when it is
+  installed and the light engine otherwise; `marker` and `light` force one.
+  `SAHAF_OCR_LANG` (default `tur+eng`), `SAHAF_OCR_DPI` (default 300) and
+  `SAHAF_TESSDATA` tune Tesseract.
+* `python -m backend.light_converter book.pdf --from 373 --to 386 -o out.md`
+  converts a page range from the command line, with page-by-page progress.
+
 ## [0.2.3] - 2026-08-02
 
 ### Fixed

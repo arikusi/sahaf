@@ -77,6 +77,35 @@ one of:
 Sahaf classifies each PDF before converting, so under Marker 2 a digital book runs in
 `fast` mode and never starts that server.
 
+### Light engine — no GPU
+
+On a machine without a CUDA card, skip Marker and let Tesseract do the OCR. Install
+Sahaf without its dependencies, then everything except Marker:
+
+```bash
+pip install --no-deps sahaf
+pip install fastapi "uvicorn[standard]" python-multipart pymupdf ebooklib markdownify
+```
+
+and Tesseract with the languages you need (Windows:
+`winget install UB-Mannheim.TesseractOCR`; Arch: `pacman -S tesseract tesseract-data-tur`).
+With Marker absent Sahaf picks the light engine by itself; `SAHAF_ENGINE=light`
+forces it even when Marker is installed.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SAHAF_ENGINE` | `auto` | `auto`, `marker` or `light` |
+| `SAHAF_OCR_LANG` | `tur+eng` | Tesseract languages |
+| `SAHAF_OCR_DPI` | `300` | Render resolution for OCR |
+| `SAHAF_TESSDATA` | — | Folder holding the `.traineddata` files |
+
+The light engine writes plain paragraphs — no headings, tables or images — and
+starts every page with a `<!-- page N -->` marker. It also runs from the command line:
+
+```bash
+python -m backend.light_converter book.pdf --from 373 --to 386 -o chapter.md
+```
+
 ## Quick Start
 
 ```bash
