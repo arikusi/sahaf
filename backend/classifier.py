@@ -8,6 +8,28 @@ from backend.config import IMAGE_COVERAGE_THRESHOLD, MIN_TEXT_LENGTH
 from backend.models import PdfType
 
 
+def is_digital_page(page) -> bool:
+    """Whether a page carries a usable text layer, as opposed to being a scan."""
+    text = page.get_text().strip()
+    has_text = len(text) >= MIN_TEXT_LENGTH
+
+    page_area = abs(page.rect.width * page.rect.height)
+    image_area = 0.0
+    if page_area > 0:
+        for img in page.get_images(full=True):
+            xref = img[0]
+            try:
+                for rect in page.get_image_rects(xref):
+                    image_area += abs(rect.width * rect.height)
+            except Exception:
+                pass
+        coverage = image_area / page_area
+    else:
+        coverage = 0.0
+
+    return has_text and coverage < IMAGE_COVERAGE_THRESHOLD
+
+
 def classify_pdf(pdf_path: Path) -> tuple[PdfType, int]:
     """Classify a PDF as digital, scanned, or mixed.
 
@@ -24,26 +46,7 @@ def classify_pdf(pdf_path: Path) -> tuple[PdfType, int]:
     scanned_pages = 0
 
     for page in doc:
-        text = page.get_text().strip()
-        has_text = len(text) >= MIN_TEXT_LENGTH
-
-        # Calculate image coverage ratio
-        page_area = abs(page.rect.width * page.rect.height)
-        image_area = 0.0
-        if page_area > 0:
-            for img in page.get_images(full=True):
-                xref = img[0]
-                try:
-                    rects = page.get_image_rects(xref)
-                    for rect in rects:
-                        image_area += abs(rect.width * rect.height)
-                except Exception:
-                    pass
-            coverage = image_area / page_area
-        else:
-            coverage = 0.0
-
-        if has_text and coverage < IMAGE_COVERAGE_THRESHOLD:
+        if is_digital_page(page):
             digital_pages += 1
         else:
             scanned_pages += 1

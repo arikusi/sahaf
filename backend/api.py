@@ -27,6 +27,7 @@ from backend.config import (
 )
 from backend.converter import convert_pdf
 from backend.epub_converter import convert_epub
+from backend.light_converter import convert_pdf_light, pick_engine
 from backend.models import PdfType, TaskState, TaskStatus
 from backend.splitter import split_markdown
 
@@ -169,7 +170,10 @@ async def convert(
         raise HTTPException(409, "Dönüşüm zaten tamamlandı.")
 
     is_epub = Path(task.filename).suffix.lower() == ".epub"
-    target_fn = convert_epub if is_epub else convert_pdf
+    if is_epub:
+        target_fn = convert_epub
+    else:
+        target_fn = convert_pdf_light if pick_engine() == "light" else convert_pdf
 
     thread = threading.Thread(
         target=target_fn,
@@ -255,7 +259,7 @@ async def split_preview(task_id: str, parts: int = Query(1, ge=1, le=100)):
         first_line = ""
         for line in chunk.split("\n"):
             stripped = line.strip().lstrip("#").strip()
-            if stripped and stripped != "---":
+            if stripped and stripped != "---" and not stripped.startswith("<!--"):
                 first_line = stripped[:80]
                 break
         preview.append({
