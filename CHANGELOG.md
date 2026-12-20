@@ -14,12 +14,19 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   time, so there is no torch, no model download and memory stays flat. Every page
   starts with a `<!-- page N -->` marker (`· ocr` when it was OCR'd) so text can be
   traced back to its PDF page. Headings, tables and figures come out as plain
-  paragraphs. Measured on an i5-5200U with 8GB RAM and no usable GPU: a scanned
-  Turkish textbook converts at about 3 seconds a page at 300 DPI.
+  paragraphs. Measured on an i5-5200U with 8GB RAM and no usable GPU: a 14-page
+  chapter of a scanned Turkish textbook converts in 27 seconds at 300 DPI.
+* The light engine cleans what OCR leaves behind: bars read from margin rules, lone
+  letters and figure debris are dropped, sentences split across two blocks and words
+  hyphenated across them are rejoined, and the book title or chapter name repeated
+  at the top of the pages is removed (its page number is kept).
+* Scanned pages are OCR'd in parallel, half the logical CPUs by default
+  (`SAHAF_OCR_WORKERS`). Tesseract does not fill a CPU on its own: on a 4-thread
+  laptop two processes took the time per page from 2.8 to 1.7 seconds.
 * `SAHAF_ENGINE` picks the engine: `auto` (default) uses Marker when it is
   installed and the light engine otherwise; `marker` and `light` force one.
-  `SAHAF_OCR_LANG` (default `tur+eng`), `SAHAF_OCR_DPI` (default 300) and
-  `SAHAF_TESSDATA` tune Tesseract.
+  `SAHAF_OCR_LANG` (default `tur+eng`), `SAHAF_OCR_DPI` (default 300),
+  `SAHAF_OCR_WORKERS` and `SAHAF_TESSDATA` tune Tesseract.
 * `python -m backend.light_converter book.pdf --from 373 --to 386 -o out.md`
   converts a page range from the command line, with page-by-page progress.
 

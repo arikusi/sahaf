@@ -97,10 +97,13 @@ forces it even when Marker is installed.
 | `SAHAF_ENGINE` | `auto` | `auto`, `marker` or `light` |
 | `SAHAF_OCR_LANG` | `tur+eng` | Tesseract languages |
 | `SAHAF_OCR_DPI` | `300` | Render resolution for OCR |
+| `SAHAF_OCR_WORKERS` | half the CPUs | Pages OCR'd in parallel |
 | `SAHAF_TESSDATA` | — | Folder holding the `.traineddata` files |
 
 The light engine writes plain paragraphs — no headings, tables or images — and
-starts every page with a `<!-- page N -->` marker. It also runs from the command line:
+starts every page with a `<!-- page N -->` marker (`· ocr` when the page was
+OCR'd). Margin bars, figure debris and the running header are cleaned out, and
+sentences split by OCR are rejoined. It also runs from the command line:
 
 ```bash
 python -m backend.light_converter book.pdf --from 373 --to 386 -o chapter.md

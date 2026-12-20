@@ -94,6 +94,11 @@ def page_marker(page_number: int, ocr: bool) -> str:
 _HYPHEN_BREAK = re.compile(r"(\w)-$")
 
 
+def _clean_line(line: str) -> str:
+    """Strip a line, and the stray bars OCR reads from rules and margin lines."""
+    return line.strip().strip("|¦").strip()
+
+
 def join_lines(lines: list[str]) -> str:
     """Reflow the lines of one text block into a single paragraph.
 
@@ -103,20 +108,58 @@ def join_lines(lines: list[str]) -> str:
     """
     out = ""
     for raw in lines:
-        line = raw.strip()
+        line = _clean_line(raw)
         if not line:
             continue
-        if not out:
-            out = line
-        elif _HYPHEN_BREAK.search(out) and line[0].islower():
-            out = out[:-1] + line
-        else:
-            out = f"{out} {line}"
+        out = _glue(out, line)
     return out
 
 
-def blocks_to_markdown(blocks: list) -> str:
-    """Turn PyMuPDF text blocks into paragraphs separated by blank lines.
+def _glue(left: str, right: str) -> str:
+    if not left:
+        return right
+    if _HYPHEN_BREAK.search(left) and right[0].islower():
+        return left[:-1] + right
+    return f"{left} {right}"
+
+
+def is_noise(paragraph: str) -> bool:
+    """OCR debris: a figure read as "@ @ & &", a lone letter from a rule or a margin.
+
+    Bare numbers are kept — they are usually the printed page number, which is how a
+    reader matches the text against the book.
+    """
+    alnum = sum(ch.isalnum() for ch in paragraph)
+    if paragraph.strip().isdigit():
+        return False
+    return alnum < 2 or alnum / len(paragraph) < 0.4
+
+
+_SENTENCE_END = re.compile(r"[.!?:;)\]»\"”']$")
+
+
+def merge_broken_paragraphs(paragraphs: list[str]) -> list[str]:
+    """Rejoin a sentence that OCR split into two blocks.
+
+    When a paragraph stops without closing punctuation and the next one starts in
+    lower case, they are one sentence ("... bir bardak su ile" + "alınabilecek ...").
+    """
+    merged: list[str] = []
+    for paragraph in paragraphs:
+        if (
+            merged
+            and not _SENTENCE_END.search(merged[-1])
+            and not merged[-1].isdigit()
+            and paragraph[0].islower()
+        ):
+            merged[-1] = _glue(merged[-1], paragraph)
+        else:
+            merged.append(paragraph)
+    return merged
+
+
+def block_paragraphs(blocks: list) -> list[str]:
+    """Clean paragraphs from PyMuPDF text blocks, one per block.
 
     Blocks are the tuples `page.get_text("blocks")` returns:
     (x0, y0, x1, y1, text, block_no, block_type), where type 1 is an image.
@@ -126,20 +169,102 @@ def blocks_to_markdown(blocks: list) -> str:
         if len(block) > 6 and block[6] != 0:
             continue
         paragraph = join_lines(block[4].splitlines())
-        if paragraph:
+        if paragraph and not is_noise(paragraph):
             paragraphs.append(paragraph)
-    return "\n\n".join(paragraphs)
+    return paragraphs
 
 
-def convert_page(page, ocr_options: dict) -> tuple[str, bool]:
-    """Markdown for one page, and whether it had to be OCR'd."""
+def blocks_to_markdown(blocks: list) -> str:
+    """Turn PyMuPDF text blocks into paragraphs separated by blank lines."""
+    return "\n\n".join(merge_broken_paragraphs(block_paragraphs(blocks)))
+
+
+def _normalise(paragraph: str) -> str:
+    return re.sub(r"[\W\d_]+", " ", paragraph.lower()).strip()
+
+
+RUNNING_HEADER_MAX_CHARS = 90
+RUNNING_HEADER_MIN_PAGES = 3
+RUNNING_HEADER_MIN_SHARE = 0.25
+
+
+def drop_running_headers(pages: list[list[str]]) -> list[list[str]]:
+    """Remove the book title or chapter name printed at the top of every page.
+
+    A short paragraph that comes back on at least three pages, and a quarter of the
+    span, is a running header or footer rather than content. Digits are ignored when
+    comparing, so "Tabletler 351" and "Tabletler 353" count as the same line, and they
+    are what is left behind when the header is removed.
+    """
+    if len(pages) < RUNNING_HEADER_MIN_PAGES:
+        return pages
+
+    seen: dict[str, int] = {}
+    for paragraphs in pages:
+        for key in {_normalise(p) for p in paragraphs if len(p) <= RUNNING_HEADER_MAX_CHARS}:
+            if key:
+                seen[key] = seen.get(key, 0) + 1
+
+    threshold = max(RUNNING_HEADER_MIN_PAGES, RUNNING_HEADER_MIN_SHARE * len(pages))
+    repeated = {key for key, count in seen.items() if count >= threshold}
+    if not repeated:
+        return pages
+
+    def keep(paragraph: str) -> str | None:
+        if len(paragraph) > RUNNING_HEADER_MAX_CHARS or _normalise(paragraph) not in repeated:
+            return paragraph
+        # A header often carries the printed page number ("354 Farmasötik Teknoloji").
+        # The title goes, the number stays: it is how the text is matched to the book.
+        return " ".join(re.findall(r"\d+", paragraph)) or None
+
+    return [[kept for p in paragraphs if (kept := keep(p))] for paragraphs in pages]
+
+
+def convert_page(page, ocr_options: dict) -> tuple[list[str], bool]:
+    """Paragraphs of one page, and whether it had to be OCR'd."""
     from backend.classifier import is_digital_page
 
     if is_digital_page(page):
-        return blocks_to_markdown(page.get_text("blocks", sort=True)), False
+        return block_paragraphs(page.get_text("blocks", sort=True)), False
 
-    textpage = page.get_textpage_ocr(full=True, **ocr_options)
-    return blocks_to_markdown(page.get_text("blocks", sort=True, textpage=textpage)), True
+    try:
+        textpage = page.get_textpage_ocr(full=True, **ocr_options)
+    except RuntimeError as exc:
+        # PyMuPDF raises a bare RuntimeError when it cannot run Tesseract or find
+        # the language data, and says nothing about the fix.
+        raise RuntimeError(f"{exc}\n\n{TESSERACT_HINT}") from exc
+    return block_paragraphs(page.get_text("blocks", sort=True, textpage=textpage)), True
+
+
+# Each worker process opens the PDF once and keeps it for every page it is handed.
+_worker_doc = None
+_worker_options: dict = {}
+
+
+def _init_worker(pdf_path: str, options: dict) -> None:
+    global _worker_doc, _worker_options
+    import pymupdf
+
+    _worker_doc = pymupdf.open(pdf_path)
+    _worker_options = options
+
+
+def _convert_in_worker(number: int) -> tuple[list[str], bool]:
+    return convert_page(_worker_doc[number - 1], _worker_options)
+
+
+def ocr_workers(env: dict | None = None) -> int:
+    """How many pages to OCR at once.
+
+    Tesseract already threads within a page, but not well enough to fill the CPU:
+    on a 2-core/4-thread laptop two processes cut the time per page by about 40%,
+    and a third or fourth added nothing. So the default is half the logical CPUs.
+    """
+    env = os.environ if env is None else env
+    try:
+        return max(1, int(env["SAHAF_OCR_WORKERS"]))
+    except (KeyError, ValueError):
+        return max(1, (os.cpu_count() or 2) // 2)
 
 
 def convert_range(
@@ -151,7 +276,7 @@ def convert_range(
 ) -> str:
     """Convert pages [page_from, page_to] (1-indexed, 0 = start/end) to Markdown.
 
-    `on_page(done, total, page_number)` is called after every page.
+    `on_page(done, total, page_number)` is called after every page, in page order.
     """
     import pymupdf
 
@@ -159,27 +284,42 @@ def convert_range(
 
     options = ocr_settings(env)
     ensure_tesseract_on_path()
-    parts: list[str] = []
 
     with pymupdf.open(str(pdf_path)) as doc:
         start, end = resolve_span(page_from, page_to, doc.page_count)
         end = min(end, doc.page_count)
-        total = end - start + 1
+        numbers = list(range(start, end + 1))
+        workers = min(ocr_workers(env), len(numbers))
 
-        for done, number in enumerate(range(start, end + 1), 1):
-            page = doc[number - 1]
-            try:
-                text, ocr = convert_page(page, options)
-            except RuntimeError as exc:
-                # PyMuPDF raises a bare RuntimeError when it cannot run Tesseract
-                # or find the language data, and says nothing about the fix.
-                raise RuntimeError(f"{exc}\n\n{TESSERACT_HINT}") from exc
+        results: list[tuple[list[str], bool]] = []
+        if workers <= 1:
+            for done, number in enumerate(numbers, 1):
+                results.append(convert_page(doc[number - 1], options))
+                if on_page is not None:
+                    on_page(done, len(numbers), number)
+        else:
+            from concurrent.futures import ProcessPoolExecutor
 
-            parts.append(f"{page_marker(number, ocr)}\n\n{text}".rstrip())
-            if on_page is not None:
-                on_page(done, total, number)
+            with ProcessPoolExecutor(
+                workers, initializer=_init_worker, initargs=(str(pdf_path), options)
+            ) as pool:
+                for done, (number, result) in enumerate(
+                    zip(numbers, pool.map(_convert_in_worker, numbers), strict=True), 1
+                ):
+                    results.append(result)
+                    if on_page is not None:
+                        on_page(done, len(numbers), number)
 
-    return "\n\n".join(parts) + "\n"
+    # Headers go first: merged into the sentence below them they no longer repeat.
+    pages = [
+        merge_broken_paragraphs(paragraphs)
+        for paragraphs in drop_running_headers([paragraphs for paragraphs, _ in results])
+    ]
+    parts = [
+        f"{page_marker(number, ocr)}\n\n" + "\n\n".join(paragraphs)
+        for number, paragraphs, (_, ocr) in zip(numbers, pages, results, strict=True)
+    ]
+    return "\n\n".join(part.rstrip() for part in parts) + "\n"
 
 
 def convert_pdf_light(
